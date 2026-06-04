@@ -1,0 +1,527 @@
+<!DOCTYPE html>
+<html lang="en-AU">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Network Waterfall Visualiser</title>
+    <style>
+        :root {
+            --bg-color: #f0f4f8; /* Light off-white */
+            --col-border: rgba(0, 0, 0, 0.08);
+            --text-primary: #1e293b; /* Slate 800 */
+            --text-secondary: #64748b; /* Slate 500 */
+            
+            /* Device Colours - Clean Lab Palette (Darker for contrast) */
+            --c-client: #0284c7;  /* Sky 600 */
+            --c-dns: #d97706;     /* Amber 600 */
+            --c-switch: #9333ea;  /* Purple 600 */
+            --c-router: #db2777;  /* Pink 600 */
+            --c-server: #059669;  /* Emerald 600 */
+        }
+
+        * { box-sizing: border-box; }
+
+        body {
+            margin: 0;
+            font-family: 'Segoe UI', Roboto, Helvetica, sans-serif;
+            background-color: var(--bg-color);
+            color: var(--text-primary);
+            /* Full height for embedding context */
+            height: 100vh; 
+            overflow: hidden;
+            display: flex;
+            flex-direction: column;
+            border-bottom: 1px solid var(--col-border);
+            position: relative; /* Context for absolute positioning of background */
+        }
+
+        /* --- Background Map & Grid --- */
+        body::before {
+            content: "";
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            /* Modern World Map SVG + Technical Grid */
+            background-image: 
+                linear-gradient(rgba(0, 0, 0, 0.03) 1px, transparent 1px),
+                linear-gradient(90deg, rgba(0, 0, 0, 0.03) 1px, transparent 1px),
+                url('https://upload.wikimedia.org/wikipedia/commons/e/ec/World_map_blank_without_borders.svg');
+            
+            background-size: 40px 40px, 40px 40px, cover;
+            background-position: center, center, center;
+            background-repeat: repeat, repeat, no-repeat;
+            
+            /* Very subtle opacity to look 'watermarked' and modern */
+            opacity: 0.15; 
+            z-index: 0;
+            pointer-events: none;
+            /* Filter to make the map greyscale/neutral if it isn't already */
+            filter: grayscale(100%) contrast(120%);
+        }
+
+        /* --- Header --- */
+        header {
+            height: 80px;
+            display: grid;
+            grid-template-columns: repeat(5, 1fr);
+            border-bottom: 1px solid rgba(0,0,0,0.1);
+            background: rgba(255,255,255,0.85); /* White frosted */
+            backdrop-filter: blur(8px);
+            -webkit-backdrop-filter: blur(8px);
+            z-index: 10;
+        }
+
+        .h-col {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            font-weight: 700;
+            text-transform: uppercase;
+            letter-spacing: 2px;
+            font-size: 0.8rem;
+            gap: 5px;
+            transition: text-shadow 0.3s;
+        }
+
+        .icon-box {
+            width: 36px;
+            height: 36px;
+            border-radius: 50%;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 1.2rem;
+            background: rgba(255,255,255,0.5);
+            border: 2px solid currentColor;
+            box-shadow: 0 2px 5px rgba(0,0,0,0.05);
+        }
+
+        /* --- Waterfall Stage --- */
+        #stage {
+            flex: 1;
+            position: relative;
+            display: grid;
+            grid-template-columns: repeat(5, 1fr);
+            z-index: 1; /* Ensure stage content sits above the background map */
+        }
+
+        /* Background Columns */
+        .bg-col {
+            border-right: 1px dashed var(--col-border);
+            height: 100%;
+        }
+        .bg-col:last-child { border-right: none; }
+
+        /* Canvas for connecting lines */
+        #connections {
+            position: absolute;
+            top: 0; left: 0;
+            width: 100%; height: 100%;
+            pointer-events: none;
+            z-index: 1;
+            /* subtle shadow for lines */
+            filter: drop-shadow(0 2px 2px rgba(0,0,0,0.1));
+        }
+
+        /* Falling Items Container */
+        #waterfall-items {
+            position: absolute;
+            top: 0; left: 0;
+            width: 100%; height: 100%;
+            pointer-events: none; /* Let clicks pass through */
+            overflow: hidden;
+            z-index: 2;
+        }
+
+        /* Individual Card - METALLIC UPDATE */
+        .card {
+            position: absolute;
+            width: 180px;
+            
+            /* Metallic Gradient Background */
+            background: linear-gradient(to bottom, #fdfdfd 0%, #e0e0e0 100%);
+            
+            /* Metallic Bevel Borders */
+            border: 1px solid #999;
+            border-top-color: #fff;
+            border-bottom-color: #888;
+            
+            padding: 15px;
+            border-radius: 6px; /* Slightly sharper corners for machined look */
+            font-size: 0.75rem;
+            transform: translateX(-50%);
+            opacity: 0;
+            animation: spawn 0.6s cubic-bezier(0.175, 0.885, 0.32, 1.275) forwards;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            text-align: center;
+            
+            /* Highlighting and Shadows */
+            box-shadow: 
+                inset 0 1px 0 rgba(255,255,255,0.9), /* Inner Highlight */
+                0 4px 8px rgba(0,0,0,0.15);         /* Drop Shadow */
+                
+            /* Etched Text Effect */
+            text-shadow: 0 1px 0 rgba(255,255,255,0.8);
+        }
+
+        @keyframes spawn {
+            from { opacity: 0; transform: translateX(-50%) translateY(-20px) scale(0.9); }
+            to { opacity: 1; transform: translateX(-50%) translateY(0) scale(1); }
+        }
+
+        .card h3 { 
+            margin: 0 0 8px 0; 
+            font-size: 0.8rem; 
+            text-transform: uppercase; 
+            letter-spacing: 1px;
+        }
+
+        .card p { 
+            margin: 0; 
+            color: #334155; /* Darker Slate for readability on metal */
+            line-height: 1.4; 
+            font-weight: 500;
+        }
+
+        .card .badge {
+            margin-top: 8px;
+            padding: 4px 8px;
+            /* Engraved/Stamped Look */
+            background: rgba(0,0,0,0.05);
+            box-shadow: inset 0 1px 2px rgba(0,0,0,0.1);
+            
+            border-radius: 4px;
+            font-size: 0.65rem;
+            font-weight: bold;
+            letter-spacing: 0.5px;
+            border: 1px solid rgba(0,0,0,0.1);
+            color: var(--text-secondary);
+        }
+
+        /* Specific Device Styles - Top Border Accent */
+        .c-client { border-top: 4px solid var(--c-client); }
+        .c-client h3 { color: var(--c-client); }
+
+        .c-dns { border-top: 4px solid var(--c-dns); }
+        .c-dns h3 { color: var(--c-dns); }
+
+        .c-switch { border-top: 4px solid var(--c-switch); }
+        .c-switch h3 { color: var(--c-switch); }
+
+        .c-router { border-top: 4px solid var(--c-router); }
+        .c-router h3 { color: var(--c-router); }
+
+        .c-server { border-top: 4px solid var(--c-server); }
+        .c-server h3 { color: var(--c-server); }
+
+        /* Connection Animation */
+        .conn-path {
+            stroke-dasharray: 10;
+            animation: flow 1s linear infinite;
+        }
+
+        @keyframes flow {
+            to { stroke-dashoffset: -20; }
+        }
+
+    </style>
+</head>
+<body>
+
+<header>
+    <div class="h-col" style="color: var(--c-client)">
+        <div class="icon-box">💻</div>
+        <div>Client</div>
+    </div>
+    <div class="h-col" style="color: var(--c-dns)">
+        <div class="icon-box">📒</div>
+        <div>DNS</div>
+    </div>
+    <div class="h-col" style="color: var(--c-switch)">
+        <div class="icon-box">🔀</div>
+        <div>Switch</div>
+    </div>
+    <div class="h-col" style="color: var(--c-router)">
+        <div class="icon-box">🌐</div>
+        <div>Router</div>
+    </div>
+    <div class="h-col" style="color: var(--c-server)">
+        <div class="icon-box">🏢</div>
+        <div>Server</div>
+    </div>
+</header>
+
+<div id="stage">
+    <!-- Grid Lines -->
+    <div class="bg-col"></div>
+    <div class="bg-col"></div>
+    <div class="bg-col"></div>
+    <div class="bg-col"></div>
+    <div class="bg-col"></div>
+
+    <!-- Dynamic Content -->
+    <svg id="connections"></svg>
+    <div id="waterfall-items"></div>
+</div>
+
+<script>
+    /*
+     * Network Waterfall Animation Engine
+     * Orchestrates steps spawning and flowing down the screen.
+     */
+
+    // Configuration
+    const COLUMNS = {
+        'client': 0,
+        'dns': 1,
+        'switch': 2,
+        'router': 3,
+        'server': 4
+    };
+    
+    // Updated Colours for SVG strokes (Darker for light theme)
+    const COLORS = {
+        'client': '#0284c7', // Sky 600
+        'dns': '#d97706',    // Amber 600
+        'switch': '#9333ea', // Purple 600
+        'router': '#db2777', // Pink 600
+        'server': '#059669'  // Emerald 600
+    };
+    
+    const SPEED = 1.0; // Pixels per frame multiplier
+    const SPAWN_Y = 30; // Start px from top
+
+    // The Orchestrated Sequence
+    const SEQUENCE = [
+        { id: 1, dev: 'client', title: "User Input", text: "User types URL 'https://example.com'", wait: 0 },
+        { id: 2, dev: 'client', title: "URL Parsing", text: "Breakdown: Protocol (HTTPS), Host, Path", wait: 1500 },
+        { id: 3, dev: 'client', title: "Local Config", text: "Check Routing Table & ARP Cache", wait: 1500 },
+        { id: 4, dev: 'dns',    title: "DNS Lookup", text: "Resolve example.com to IP 93.184.216.34", wait: 1500 }, // Jump to DNS
+        { id: 5, dev: 'client', title: "DNS Result", text: "IP Address received and cached", wait: 1500 }, // Jump back
+        
+        // TCP Handshake
+        { id: 6, dev: 'client', title: "TCP SYN", text: "Seq=0, Flags=SYN. Let's connect.", wait: 1000 },
+        { id: 7, dev: 'server', title: "TCP SYN-ACK", text: "Ack=1, Seq=0, Flags=SYN,ACK.", wait: 1500 },
+        { id: 8, dev: 'client', title: "TCP ACK", text: "Ack=1. Connection Established.", wait: 1500 },
+        
+        // TLS Handshake
+        { id: 9, dev: 'client', title: "TLS ClientHello", text: "Supported Ciphers, Random Bytes", wait: 1000 },
+        { id: 10, dev: 'server', title: "TLS ServerHello", text: "Certificate, Chosen Cipher", wait: 1500 },
+        { id: 11, dev: 'client', title: "Key Exchange", text: "Verify Cert, Generate Session Keys", wait: 1500 },
+        
+        // HTTP Request Construction
+        { id: 12, dev: 'client', title: "HTTP Request", text: "GET / HTTP/1.1\nHost: example.com", wait: 1500 },
+        { id: 13, dev: 'client', title: "Encapsulation", text: "Wrap: TLS > TCP > IP > Ethernet", badge: "📦 Packed", wait: 1500 },
+        
+        // The Network Journey
+        { id: 14, dev: 'switch', title: "L2 Switching", text: "Frame to Router MAC via Port 2", wait: 1500 },
+        { id: 15, dev: 'router', title: "L3 Routing", text: "IP Lookup -> Next Hop Gateway", wait: 1500 },
+        
+        // Server Side
+        { id: 16, dev: 'server', title: "Decapsulation", text: "Strip Headers: Eth > IP > TCP", badge: "📦 Unpacked", wait: 1500 },
+        { id: 17, dev: 'server', title: "TLS Decrypt", text: "Decrypt payload with Session Key", badge: "🔓 Decrypted", wait: 1500 },
+        { id: 18, dev: 'server', title: "Processing", text: "Web Server finds 'index.html'", wait: 1500 },
+        { id: 19, dev: 'server', title: "HTTP Response", text: "200 OK\nContent-Type: text/html", wait: 1500 },
+        
+        // Return Journey
+        { id: 20, dev: 'router', title: "Return Routing", text: "Routing back to Client IP", wait: 1500 },
+        { id: 21, dev: 'client', title: "Decapsulate", text: "Receive Response Data", wait: 1500 },
+        { id: 22, dev: 'client', title: "Rendering", text: "Parse HTML, build DOM, Paint", badge: "🎨 Paint", wait: 1500 }
+    ];
+
+    class App {
+        constructor() {
+            this.items = []; // Active falling items
+            this.connections = []; // Active lines
+            this.seqIndex = 0;
+            this.lastSpawnTime = 0;
+            this.isRunning = false; // Start paused
+            this.container = document.getElementById('waterfall-items');
+            this.svg = document.getElementById('connections');
+            this.updateHeight();
+            
+            // Recalculate width/height on resize
+            window.addEventListener('resize', () => {
+                this.updateHeight();
+            });
+
+            this.loop = this.loop.bind(this);
+            requestAnimationFrame(this.loop);
+        }
+
+        updateHeight() {
+            this.width = window.innerWidth;
+            // Use container height not window height so items disappear correctly
+            this.height = this.container.getBoundingClientRect().height;
+        }
+
+        startFlow() {
+            this.isRunning = true;
+            this.scheduleNext();
+        }
+
+        scheduleNext() {
+            if (this.seqIndex >= SEQUENCE.length) return;
+            
+            const step = SEQUENCE[this.seqIndex];
+            
+            this.spawnTimer = setTimeout(() => {
+                if(!this.isRunning) {
+                    this.scheduleNext(); 
+                    return;
+                }
+                this.spawn(step);
+                this.seqIndex++;
+                this.scheduleNext();
+            }, step.wait);
+        }
+
+        spawn(step) {
+            // Create DOM Element
+            const el = document.createElement('div');
+            el.className = `card c-${step.dev}`;
+            
+            let html = `<h3>${step.title}</h3><p>${step.text}</p>`;
+            if (step.badge) html += `<div class="badge">${step.badge}</div>`;
+            el.innerHTML = html;
+
+            this.container.appendChild(el);
+
+            // Calculate X position based on column
+            const colIndex = COLUMNS[step.dev];
+            const colWidth = this.width / 5;
+            const x = (colWidth * colIndex) + (colWidth / 2);
+
+            const item = {
+                el: el,
+                x: x,
+                y: SPAWN_Y,
+                id: step.id,
+                col: colIndex,
+                dev: step.dev
+            };
+
+            // If there was a previous item, create a connection
+            if (this.items.length > 0) {
+                const prev = this.items[this.items.length - 1];
+                this.createConnection(prev, item);
+            }
+
+            this.items.push(item);
+        }
+
+        createConnection(fromItem, toItem) {
+            const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+            
+            // Use the "To" device colour for the line to signify "Sending to..."
+            const color = COLORS[toItem.dev] || '#000000';
+            
+            path.setAttribute("stroke", color);
+            path.setAttribute("stroke-width", "2");
+            path.setAttribute("fill", "none");
+            path.setAttribute("class", "conn-path");
+            
+            // Add extra dash if it's a jump across columns
+            if (fromItem.col !== toItem.col) {
+                path.setAttribute("opacity", "0.5");
+            } else {
+                 path.setAttribute("opacity", "0.3");
+            }
+
+            this.svg.appendChild(path);
+            this.connections.push({
+                el: path,
+                from: fromItem,
+                to: toItem
+            });
+        }
+
+        update() {
+            if (!this.isRunning) return;
+            
+            // CHECK FOR LOOP: If sequence is done AND no items remain on screen
+            if (this.seqIndex >= SEQUENCE.length && this.items.length === 0) {
+                this.restart();
+                return;
+            }
+
+            // Update Items
+            for (let i = this.items.length - 1; i >= 0; i--) {
+                const item = this.items[i];
+                item.y += SPEED;
+                item.el.style.top = item.y + 'px';
+                item.el.style.left = item.x + 'px';
+
+                // Remove if off screen (using the reduced height + buffer)
+                if (item.y > this.height + 150) { 
+                    item.el.remove();
+                    this.items.splice(i, 1);
+                    this.cleanupConnections(item);
+                }
+            }
+
+            // Update Connections
+            this.connections.forEach(conn => {
+                const x1 = conn.from.x;
+                const y1 = conn.from.y + 70; 
+                const x2 = conn.to.x;
+                const y2 = conn.to.y;
+
+                const midY = (y1 + y2) / 2;
+                
+                if (conn.from.col === conn.to.col) {
+                     const d = `M ${x1} ${y1} L ${x2} ${y2}`;
+                     conn.el.setAttribute("d", d);
+                } else {
+                    const d = `M ${x1} ${y1} C ${x1} ${midY}, ${x2} ${midY}, ${x2} ${y2}`;
+                    conn.el.setAttribute("d", d);
+                }
+            });
+        }
+
+        cleanupConnections(removedItem) {
+            for (let i = this.connections.length - 1; i >= 0; i--) {
+                const conn = this.connections[i];
+                if (conn.from === removedItem || conn.to === removedItem) {
+                    conn.el.remove();
+                    this.connections.splice(i, 1);
+                }
+            }
+        }
+
+        loop() {
+            this.update();
+            requestAnimationFrame(this.loop);
+        }
+
+        restart() {
+            // clear items
+            this.items.forEach(i => i.el.remove());
+            this.items = [];
+            this.connections.forEach(c => c.el.remove());
+            this.connections = [];
+            
+            this.seqIndex = 0;
+            clearTimeout(this.spawnTimer);
+            this.isRunning = true;
+            this.scheduleNext();
+        }
+    }
+
+    // Init
+    const app = new App();
+    
+    // Auto-start after 2 seconds
+    setTimeout(() => {
+        app.startFlow();
+    }, 2000);
+
+</script>
+
+</body>
+</html>
